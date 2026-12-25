@@ -2,8 +2,8 @@
  * auto-reward.js — UTM click-based (mobile only, no onload reward)
  *
  * FLOW:
- *   UTM (utm_campign=allcountry) + mobile -> URL strip -> session flag
- *     -> user ke pehle 3-4 button/card clicks pe rewarded ad
+ *   Any utm_* tag + mobile -> URL strip -> session flag
+ *     -> rewarded ad on load, then on user ke pehle 4 button/card clicks
  *   Desktop / non-UTM                     -> silent no-op
  */
 
@@ -13,15 +13,14 @@
   var rewardEnabled = true;
   if (!rewardEnabled) return;
 
-  var UTM_KEY = 'utm_campign';
-  var UTM_VAL = 'allcountry';
-
   // User ke pehle N clicks pe reward (page ke pehle N elements nahi)
   var MAX_REWARD_CLICKS = 4;
   var SESSION_FLAG_KEY = 'utmRewardActive';
   var CLICK_COUNT_KEY = 'utmRewardClickCount';
   var ONLOAD_FLAG_KEY = 'utmRewardOnloadShown';
 var ONLOAD_DELAY_MS = 1200;
+  // Ad is time tak ready na ho to clicks unblock karo
+  var AD_LOAD_TIMEOUT_MS = 5000;
 
   var REWARD_AD_UNIT = '/23396527670/quentrixa.org_reward';
 
@@ -29,6 +28,7 @@ var ONLOAD_DELAY_MS = 1200;
   var rewardEventsBound = false;
   var pendingOnClosed = null;
   var activeRewardedSlot = null;
+  var loadTimer = null;
 
   function dbg(msg, data, color) {
     if (window._dbg) window._dbg('[auto-reward] ' + msg, data, color);
@@ -56,24 +56,22 @@ var ONLOAD_DELAY_MS = 1200;
     try {
       var url = new URL(window.location.href);
       var params = url.searchParams;
-      var utmVal = params.get(UTM_KEY);
+      var utmKeys = Array.from(params.keys()).filter(function (k) {
+        return k.toLowerCase().indexOf('utm_') === 0;
+      });
 
-      if (utmVal === UTM_VAL) {
+      if (utmKeys.length) {
         try {
           sessionStorage.setItem(SESSION_FLAG_KEY, '1');
         } catch (e) {}
 
-        var utmKeys = [
-          'utm_campign', 'utm_source', 'utm_medium',
-          'utm_campaign', 'utm_term', 'utm_content', 'utm_id'
-        ];
         utmKeys.forEach(function (k) { params.delete(k); });
         var cleanUrl =
           url.pathname +
           (params.toString() ? '?' + params.toString() : '') +
           url.hash;
         history.replaceState(null, document.title, cleanUrl);
-        dbg('UTM stripped from URL -> ACTIVE user', utmVal, '#88ff88');
+        dbg('UTM stripped from URL -> ACTIVE user', utmKeys, '#88ff88');
         return 'active';
       }
 
@@ -147,46 +145,66 @@ var ONLOAD_DELAY_MS = 1200;
     if (rewardEventsBound) return;
     rewardEventsBound = true;
 
+    // Events index.html ke Earn button wale slot ke liye bhi fire hote hain,
+    // isliye sirf apna slot handle karo
     googletag.pubads().addEventListener('rewardedSlotReady', function (event) {
+      if (event.slot !== activeRewardedSlot) return;
+      clearTimeout(loadTimer);
       dbg('rewardedSlotReady', null, '#88ff88');
       event.makeRewardedVisible();
     });
 
-    googletag.pubads().addEventListener('rewardedSlotGranted', function () {
+    googletag.pubads().addEventListener('rewardedSlotGranted', function (event) {
+      if (event.slot !== activeRewardedSlot) return;
       dbg('Reward GRANTED', null, '#ffff00');
       grantCoinsFallback(100);
     });
 
-    googletag.pubads().addEventListener('rewardedSlotClosed', function () {
+    googletag.pubads().addEventListener('rewardedSlotClosed', function (event) {
+      if (event.slot !== activeRewardedSlot) return;
       dbg('Slot closed', null, '#888888');
-      if (activeRewardedSlot) {
-        try {
-          googletag.destroySlots([activeRewardedSlot]);
-        } catch (e) {}
-        activeRewardedSlot = null;
-      }
-      adShowing = false;
-      var cb = pendingOnClosed;
-      pendingOnClosed = null;
-      if (cb) cb();
+      finishAd();
     });
+
+    // No fill -> turant unblock
+    googletag.pubads().addEventListener('slotRenderEnded', function (event) {
+      if (event.slot !== activeRewardedSlot || !event.isEmpty) return;
+      dbg('No ad to show', null, '#ff4444');
+      finishAd();
+    });
+  }
+
+  function finishAd() {
+    clearTimeout(loadTimer);
+    if (activeRewardedSlot) {
+      try {
+        googletag.destroySlots([activeRewardedSlot]);
+      } catch (e) {}
+      activeRewardedSlot = null;
+    }
+    adShowing = false;
+    var cb = pendingOnClosed;
+    pendingOnClosed = null;
+    if (cb) cb();
   }
 
   function launchRewardedAd(onClosed) {
     window.googletag = window.googletag || { cmd: [] };
     adShowing = true;
     pendingOnClosed = onClosed || null;
+    // Covers GPT blocked / not loading too
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(finishAd, AD_LOAD_TIMEOUT_MS);
 
     googletag.cmd.push(function () {
+      if (!adShowing) return; // timed out before GPT loaded
       if (
         !googletag.enums ||
         !googletag.enums.OutOfPageFormat ||
         !googletag.enums.OutOfPageFormat.REWARDED
       ) {
         dbg('Reward format not supported', null, '#ff4444');
-        adShowing = false;
-        pendingOnClosed = null;
-        if (onClosed) onClosed();
+        finishAd();
         return;
       }
 
@@ -204,9 +222,7 @@ var ONLOAD_DELAY_MS = 1200;
 
       if (!rewardedSlot) {
         dbg('defineOutOfPageSlot returned null', null, '#ff4444');
-        adShowing = false;
-        pendingOnClosed = null;
-        if (onClosed) onClosed();
+        finishAd();
         return;
       }
 

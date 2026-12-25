@@ -1001,12 +1001,15 @@
         if (rewardListenersBound) return;
         rewardListenersBound = true;
 
+        // reward.js ke slot ke events ignore karo (warna double coins)
         googletag.pubads().addEventListener('rewardedSlotReady', function (event) {
+          if (event.slot !== rewardedSlot) return;
           console.log('Rewarded Ready');
           event.makeRewardedVisible();
         });
 
-        googletag.pubads().addEventListener('rewardedSlotGranted', function () {
+        googletag.pubads().addEventListener('rewardedSlotGranted', function (event) {
+          if (event.slot !== rewardedSlot) return;
           console.log('Reward Granted');
           rewardGranted = true;
           addCoins(100);
@@ -1016,7 +1019,8 @@
           });
         });
 
-        googletag.pubads().addEventListener('rewardedSlotClosed', function () {
+        googletag.pubads().addEventListener('rewardedSlotClosed', function (event) {
+          if (event.slot !== rewardedSlot) return;
           console.log('Rewarded Closed');
           if (!rewardGranted) {
             showToast({
